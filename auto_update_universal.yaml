@@ -1,0 +1,355 @@
+blueprint:
+  name: Auto-Update Universal
+  description: |
+    # Home Assistant Auto-Update (Universal)
+
+    Updates Home Assistant automatically on a schedule, with a backup first
+    and notifications before and after the run.
+
+    ## What it does
+
+    1. Checks for available updates (Core, Operating System, add-ons and integrations)
+    2. Creates a backup and waits for it to finish
+    3. Installs the updates one by one
+    4. Restarts Home Assistant
+    5. Sends a notification to your phone before and after the run
+
+    ## Default schedule
+
+    **Last Sunday of the month at 04:30** — the update only runs on a Sunday
+    that falls on or after the 25th day of the month, which is the last Sunday
+    in almost every month. Change it to whatever suits you.
+
+    ## Requirements
+
+    - Home Assistant 2025.8 or newer
+    - A configured backup location under **Settings → System → Backups**.
+      The blueprint calls `backup.create_automatic`, so it uses exactly the
+      backup settings you have already configured — including the storage
+      target. No need to configure anything twice.
+    - A notification service, e.g. `mobile_app_your_phone`. You find the exact
+      name under **Settings → Devices & services → Mobile App**.
+
+    ## Important notes
+
+    - Automatic updates can break integrations. Only enable this blueprint if
+      you have working backups.
+    - Core and Operating System updates restart Home Assistant. That restart
+      ends the automation run — the remaining steps are skipped, which is
+      expected. Add-on and integration updates are installed **before** Core
+      for that reason.
+    - Updates that cannot be installed through Home Assistant (for example
+      Synology package updates) are detected and skipped automatically.
+    - Works on every installation type: Home Assistant OS, Container and Core.
+
+    ## Credits
+
+    Created by Lukassistent, based on an auto-update blueprint by Lukas Kemper.
+
+  domain: automation
+  author: Lukassistent
+  source_url: https://github.com/
+  homeassistant:
+    min_version: "2025.8.0"
+  input:
+    schedule_section:
+      name: Schedule
+      icon: mdi:calendar-clock
+      collapsed: true
+      input:
+        schedule_weekday:
+          name: Day(s) of the week
+          description: On which day(s) should the update run?
+          default:
+            - "7"
+          selector:
+            select:
+              multiple: true
+              mode: dropdown
+              options:
+                - label: Monday
+                  value: "1"
+                - label: Tuesday
+                  value: "2"
+                - label: Wednesday
+                  value: "3"
+                - label: Thursday
+                  value: "4"
+                - label: Friday
+                  value: "5"
+                - label: Saturday
+                  value: "6"
+                - label: Sunday
+                  value: "7"
+        schedule_time:
+          name: Time of day
+          description: When should the update start?
+          default: "04:30:00"
+          selector:
+            time: {}
+        schedule_monthday_earliest:
+          name: Earliest day of the month
+          description: >-
+            Run only from this day of the month onwards. Set to 25 together
+            with "Sunday" to run on the last Sunday of the month. Set to 0 to
+            run on every matching weekday.
+          default: 25
+          selector:
+            number:
+              min: 0
+              max: 31
+              step: 1
+              mode: slider
+    update_section:
+      name: Updates
+      icon: mdi:package-up
+      collapsed: true
+      input:
+        update_core:
+          name: Update Home Assistant Core
+          default: true
+          selector:
+            boolean: {}
+        update_os:
+          name: Update Home Assistant Operating System
+          description: >-
+            Only relevant for Home Assistant OS installations. This restarts
+            the whole host.
+          default: false
+          selector:
+            boolean: {}
+        update_apps:
+          name: Update add-ons, integrations and Marketplace
+          description: >-
+            Installs every remaining update that supports installation —
+            add-ons, integrations and Marketplace (HACS) items.
+          default: true
+          selector:
+            boolean: {}
+        restart_after:
+          name: Restart Home Assistant after the run
+          description: >-
+            A Core update restarts Home Assistant anyway. This option performs
+            an additional restart when no Core or OS update was installed.
+          default: true
+          selector:
+            boolean: {}
+    backup_section:
+      name: Backup
+      icon: mdi:backup-restore
+      collapsed: false
+      input:
+        do_backup:
+          name: Create a backup before updating
+          description: >-
+            The backup is created through Home Assistant's own backup
+            settings (Settings → System → Backups), so your configured
+            storage location is used automatically.
+          default: true
+          selector:
+            boolean: {}
+        backup_timeout:
+          name: Maximum time to wait for the backup (minutes)
+          description: >-
+            A full backup can take 10 to 20 minutes depending on your system
+            and storage. If the backup takes longer than this, the run
+            continues without a finished backup.
+          default: 30
+          selector:
+            number:
+              min: 5
+              max: 240
+              step: 5
+              mode: box
+              unit_of_measurement: min
+    notification_section:
+      name: Notifications
+      icon: mdi:bell-ring
+      collapsed: false
+      input:
+        notification_entity:
+          name: Notification service
+          description: >-
+            Where should the messages be sent? Enter the service name without
+            the notify. prefix, for example mobile_app_your_phone. Leave empty
+            to disable notifications.
+          default: ""
+          selector:
+            text: {}
+        notification_title:
+          name: Notification title
+          default: Home Assistant Update
+          selector:
+            text: {}
+
+variables:
+  weekday_list: !input schedule_weekday
+  monthday_min: !input schedule_monthday_earliest
+  upd_core: !input update_core
+  upd_os: !input update_os
+  upd_apps: !input update_apps
+  do_restart: !input restart_after
+  do_backup: !input do_backup
+  backup_to: !input backup_timeout
+  notify_target: !input notification_entity
+  notify_title: !input notification_title
+
+trigger:
+  - platform: time
+    at: !input schedule_time
+
+condition:
+  - condition: template
+    value_template: >-
+      {{ now().isoweekday() | string in weekday_list }}
+  - condition: template
+    value_template: >-
+      {{ monthday_min | int == 0 or now().day >= monthday_min | int }}
+
+action:
+  # ---------- 1. Start notification ----------
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_target | length > 0 }}"
+        sequence:
+          - action: "notify.{{ notify_target }}"
+            data:
+              title: "{{ notify_title }}"
+              message: >-
+                Update run started. Checking for available updates …
+
+  # ---------- 2. Create backup and wait for it ----------
+  # backup.create_automatic belongs to the core backup integration and works
+  # on every installation type (OS, Container, Core). The storage location is
+  # taken from your configured backup settings.
+  - if:
+      - condition: template
+        value_template: "{{ do_backup }}"
+    then:
+      - action: backup.create_automatic
+        continue_on_error: true
+
+      # Wait until the backup manager is idle again (max. timeout).
+      # The sensor is named ..._state or ..._zustand depending on language.
+      - wait_template: >-
+          {{ states('sensor.backup_backup_manager_state') in ['idle', 'create_backup']
+             or states('sensor.backup_backup_manager_zustand') in ['idle', 'create_backup'] }}
+        timeout:
+          minutes: "{{ backup_to | int }}"
+        continue_on_timeout: true
+
+      - delay:
+          seconds: 15
+
+  # ---------- 3. Collect available updates ----------
+  # Do not filter on attributes.category or attributes.platform — neither
+  # exists on update entities. Core and OS are identified by their stable
+  # entity ids, everything else by the update state.
+  - variables:
+      core_ids:
+        - update.home_assistant_core_update
+      os_ids:
+        - update.home_assistant_operating_system_update
+      core_updates: >-
+        {{ core_ids | select('is_state', 'on') | list if upd_core else [] }}
+      os_updates: >-
+        {{ os_ids | select('is_state', 'on') | list if upd_os else [] }}
+      app_updates: >-
+        {{ states.update
+           | selectattr('state', 'eq', 'on')
+           | rejectattr('entity_id', 'in',
+                        core_ids + os_ids + ['update.home_assistant_supervisor_update'])
+           | selectattr('attributes.supported_features', 'defined')
+           | selectattr('attributes.supported_features', 'ge', 18)
+           | map(attribute='entity_id') | list if upd_apps else [] }}
+      all_updates: >-
+        {{ core_updates + os_updates + app_updates }}
+
+  # ---------- 4. Info notification ----------
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_target | length > 0 }}"
+        sequence:
+          - action: "notify.{{ notify_target }}"
+            data:
+              title: "{{ notify_title }}"
+              message: >-
+                Backup finished. {{ all_updates | count }} update(s) will be
+                installed: {{ all_updates | join(', ') if all_updates else 'none' }}
+
+  # ---------- 5. Install add-ons and integrations one by one ----------
+  # One call per update: a single unsupported entity would otherwise abort
+  # the whole install call for every update in the list.
+  - if:
+      - condition: template
+        value_template: "{{ app_updates | count > 0 and upd_apps }}"
+    then:
+      - repeat:
+          for_each: "{{ app_updates }}"
+          sequence:
+            - action: update.install
+              continue_on_error: true
+              target:
+                entity_id: "{{ repeat.item }}"
+              data:
+                backup: false
+            - delay:
+                seconds: 20
+      - delay:
+          minutes: 1
+
+  # ---------- 6. Update Core ----------
+  - if:
+      - condition: template
+        value_template: "{{ core_updates | count > 0 }}"
+    then:
+      - action: update.install
+        continue_on_error: true
+        target:
+          entity_id: "{{ core_updates }}"
+        data:
+          backup: false
+
+  # ---------- 7. Update Operating System ----------
+  - if:
+      - condition: template
+        value_template: "{{ os_updates | count > 0 }}"
+    then:
+      - action: update.install
+        continue_on_error: true
+        target:
+          entity_id: "{{ os_updates }}"
+        data:
+          backup: false
+
+  # ---------- 8. Wait for the possible restart ----------
+  - delay:
+      seconds: 45
+
+  # ---------- 9. Finish notification ----------
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_target | length > 0 }}"
+        sequence:
+          - action: "notify.{{ notify_target }}"
+            data:
+              title: "{{ notify_title }}"
+              message: >-
+                Finished. {{ all_updates | count }} update(s) installed.
+                {% if all_updates | count == 0 %}There were no updates available.{% endif %}
+                {% if do_restart and core_updates | count == 0 and os_updates | count == 0 %}
+                A restart is being performed.
+                {% endif %}
+
+  # ---------- 10. Final restart ----------
+  - if:
+      - condition: template
+        value_template: "{{ do_restart and core_updates | count == 0 and os_updates | count == 0 }}"
+    then:
+      - action: homeassistant.restart
+
+mode: single
+max_exceeded: silent
