@@ -44,7 +44,8 @@ blueprint:
 
     ## Credits
 
-    Created by Lukassistent, based on an auto-update blueprint by Lukas Kemper.
+    Created by Lukassistent. Released under the MIT license — use it, change it,
+    share it.
 
   domain: automation
   author: Lukassistent
